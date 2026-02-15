@@ -1,0 +1,17 @@
+# secrets
+.env
+
+# python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# outputs
+results/
+spider_eval_logs.json
+
+# OS
+.DS_Store
+
+.idea/
