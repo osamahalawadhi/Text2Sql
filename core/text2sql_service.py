@@ -20,6 +20,10 @@ from core.utils import enrich_execution_error
 class ServiceConfig:
     repair_rounds: int = 2
     log_path: str = "results/app/app_logs.jsonl"
+
+    # CoT Draft→Verify toggle (keeps experiment controlled)
+    enable_cot_verify: bool = True
+
     schema_config: SchemaContextConfig = SchemaContextConfig(
         include_foreign_keys=True,
         include_heuristic_joins=True,
@@ -30,38 +34,28 @@ class ServiceConfig:
 
 class Text2SQLService:
     """
-    Application-layer service:
-    - Builds schema context (db-agnostic)
-    - Generates SQL using a prompt strategy
-    - Executes SQL read-only
-    - Repair loop for execution errors
-    - For chain_of_thought: Draft -> Verify -> Execute (code-level implementation)
-    - Writes JSONL logs (for later evaluation)
+    DB-agnostic service:
+    - schema context building
+    - SQL generation
+    - optional CoT Draft→Verify (2 LLM calls)
+    - execution + repair loop
+    - JSONL logging
     """
 
     def __init__(self, db_path: str, prompt_strategy: str, config: ServiceConfig | None = None):
         self.db_path = os.path.abspath(db_path)
         self.config = config or ServiceConfig()
 
-        # Build schema context
         self.schema_builder = SchemaContextBuilder(self.config.schema_config)
         self.schema_context = self.schema_builder.build(self.db_path)
 
-        # DB + generator
         self.db = DatabaseManager(self.db_path)
         self.generator = SQLGenerator(prompt_strategy=prompt_strategy)
 
-        # Logs
         self.log_path = os.path.abspath(self.config.log_path)
         log_dir = os.path.dirname(self.log_path)
         if log_dir:
             os.makedirs(log_dir, exist_ok=True)
-
-    def set_strategy(self, strategy: str) -> None:
-        self.generator.set_prompt_strategy(strategy)
-
-    def rebuild_schema_context(self) -> None:
-        self.schema_context = self.schema_builder.build(self.db_path)
 
     def close(self) -> None:
         try:
@@ -69,50 +63,44 @@ class Text2SQLService:
         except Exception:
             pass
 
+    def set_strategy(self, strategy: str) -> None:
+        self.generator.set_prompt_strategy(strategy)
+
+    def rebuild_schema_context(self) -> None:
+        self.schema_context = self.schema_builder.build(self.db_path)
+
     def _append_log(self, row: Dict[str, Any]) -> None:
         with open(self.log_path, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
 
     def ask_with_repair(
-        self,
-        question: str,
-        run_metadata: Optional[Dict[str, Any]] = None,
+        self, question: str, run_metadata: Optional[Dict[str, Any]] = None
     ) -> Tuple[str, pd.DataFrame]:
-        sql, df, _detail = self.ask_with_repair_detailed(question, run_metadata=run_metadata)
-        return sql, df
+        final_sql, final_df, _detail = self.ask_with_repair_detailed(question, run_metadata=run_metadata)
+        return final_sql, final_df
 
     def ask_with_repair_detailed(
-        self,
-        question: str,
-        run_metadata: Optional[Dict[str, Any]] = None,
+        self, question: str, run_metadata: Optional[Dict[str, Any]] = None
     ) -> Tuple[str, pd.DataFrame, Dict[str, Any]]:
-        """
-        Returns:
-          final_sql, final_df, detail
-        detail includes draft vs final SQL and verifier usage for CoT.
-        """
         metadata = run_metadata or {}
         t0_total = time.perf_counter()
 
-        strategy_key = getattr(self.generator, "prompt_strategy_key", None)
-
         # -------------------------
-        # Round 0: Draft generation
+        # Round 0: Draft (+ optional Verify for CoT) -> Execute
         # -------------------------
         t0 = time.perf_counter()
-        sql_draft_round0 = self.generator.generate_sql(question, self.schema_context)
 
-        # CoT verifier pass (only for chain_of_thought)
-        used_cot_verifier = False
-        sql_round0 = sql_draft_round0
-        if strategy_key == "chain_of_thought" and hasattr(self.generator, "verify_sql"):
+        sql_draft = self.generator.generate_sql_draft(question, self.schema_context)
+        sql_round0 = sql_draft
+        verify_used = False
+
+        if self.config.enable_cot_verify and self.generator.strategy_key == "chain_of_thought":
             sql_round0 = self.generator.verify_sql(
-                draft_sql=sql_draft_round0,
                 user_query=question,
                 schema_context=self.schema_context,
-                execution_error=None,
+                draft_sql=sql_draft,
             )
-            used_cot_verifier = True
+            verify_used = True
 
         df_round0 = self.db.execute_query(sql_round0)
         time_ms_round0 = int((time.perf_counter() - t0) * 1000)
@@ -123,37 +111,36 @@ class Text2SQLService:
         self._append_log(
             {
                 "ts": datetime.now().isoformat(timespec="seconds"),
-                "mode": "repair_loop",
+                "mode": "draft_verify_repair",
                 "repair_round": 0,
+                "verify_used": verify_used,
                 "question": question,
+                "sql_draft": sql_draft,
                 "sql": sql_round0,
-                "sql_draft": sql_draft_round0,
-                "used_cot_verifier": used_cot_verifier,
                 "error": round0_error_msg,
-                "prompt_strategy": strategy_key,
                 **metadata,
             }
         )
 
-        # If ok already, finish
         if not round0_has_error:
             total_ms = int((time.perf_counter() - t0_total) * 1000)
             detail = {
+                "verify_used": verify_used,
                 "repair_rounds_used": 0,
+                "sql_draft": sql_draft,
                 "sql_round0": sql_round0,
-                "sql_draft_round0": sql_draft_round0,
-                "used_cot_verifier": used_cot_verifier,
                 "round0_df_error": False,
                 "round0_error_message": None,
                 "final_df_error": False,
                 "final_error_message": None,
                 "time_ms_round0": time_ms_round0,
                 "time_ms_total": total_ms,
+                "df_round0": df_round0,
             }
             return sql_round0, df_round0, detail
 
         # -------------------------
-        # Repair loop (execution errors only)
+        # Repair loop
         # -------------------------
         repairs = 0
         sql_final = sql_round0
@@ -163,43 +150,39 @@ class Text2SQLService:
             raw_err = str(df_final["error"].iloc[0])
             enriched_err = enrich_execution_error(raw_err, self.schema_context)
 
-            repaired_draft = self.generator.generate_sql(
+            # generate repaired SQL (single call)
+            sql_final = self.generator.generate_sql(
                 question,
                 self.schema_context,
                 execution_error=enriched_err,
                 max_retries=0,
             )
 
-            repaired_sql = repaired_draft
-            if strategy_key == "chain_of_thought" and hasattr(self.generator, "verify_sql"):
-                repaired_sql = self.generator.verify_sql(
-                    draft_sql=repaired_draft,
+            # optional: for CoT, verify repaired SQL too (keeps method consistent)
+            if self.config.enable_cot_verify and self.generator.strategy_key == "chain_of_thought":
+                sql_final = self.generator.verify_sql(
                     user_query=question,
                     schema_context=self.schema_context,
+                    draft_sql=sql_final,
                     execution_error=enriched_err,
                 )
 
-            df_final = self.db.execute_query(repaired_sql)
-            sql_final = repaired_sql
+            df_final = self.db.execute_query(sql_final)
             repairs += 1
 
             round_err_msg = (
-                str(df_final["error"].iloc[0])
-                if (not df_final.empty) and ("error" in df_final.columns)
-                else None
+                str(df_final["error"].iloc[0]) if (not df_final.empty) and ("error" in df_final.columns) else None
             )
 
             self._append_log(
                 {
                     "ts": datetime.now().isoformat(timespec="seconds"),
-                    "mode": "repair_loop",
+                    "mode": "draft_verify_repair",
                     "repair_round": repairs,
+                    "verify_used": (self.config.enable_cot_verify and self.generator.strategy_key == "chain_of_thought"),
                     "question": question,
                     "sql": sql_final,
-                    "sql_draft": repaired_draft,
-                    "used_cot_verifier": (strategy_key == "chain_of_thought"),
                     "error": round_err_msg,
-                    "prompt_strategy": strategy_key,
                     **metadata,
                 }
             )
@@ -209,16 +192,16 @@ class Text2SQLService:
         final_error_msg = str(df_final["error"].iloc[0]) if final_has_error else None
 
         detail = {
+            "verify_used": verify_used,
             "repair_rounds_used": repairs,
+            "sql_draft": sql_draft,
             "sql_round0": sql_round0,
-            "sql_draft_round0": sql_draft_round0,
-            "used_cot_verifier": used_cot_verifier,
             "round0_df_error": True,
             "round0_error_message": round0_error_msg,
             "final_df_error": final_has_error,
             "final_error_message": final_error_msg,
             "time_ms_round0": time_ms_round0,
             "time_ms_total": total_ms,
+            "df_round0": df_round0,
         }
-
         return sql_final, df_final, detail

@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 from typing import List, Tuple
+import os
 
 
 @dataclass(frozen=True)
@@ -26,7 +27,10 @@ class SchemaContextBuilder:
         self.config = config or SchemaContextConfig()
 
     def build(self, db_path: str) -> str:
-        con = sqlite3.connect(db_path)
+        abs_path = os.path.abspath(db_path)
+        normalized = abs_path.replace("\\", "/")
+        ro_uri = f"file:{normalized}?mode=ro"
+        con = sqlite3.connect(ro_uri, uri=True)
         try:
             cur = con.cursor()
 

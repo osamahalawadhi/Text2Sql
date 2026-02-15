@@ -5,37 +5,38 @@ from core.prompts.prompt_builders import build_user_prompt
 from core.prompts.strategy_base import PromptStrategyBase, StrategyMeta
 
 
-ZERO_SHOT_SYSTEM_PROMPT = """You convert a natural-language question into one SQLite SELECT query.
-
-You will receive an authoritative schema context and a question. Use the schema as the only source of valid identifiers.
-Write the simplest correct query that answers the question.
-
-Constraints:
-- Use only tables/columns present in the schema context (exact spelling). Never invent identifiers.
-- Output exactly one SQL statement (SELECT or WITH...SELECT). SQL-only output.
-- No markdown, no comments, no explanations.
-- Do not use SELECT *.
-- Join tables only if needed for required columns or filters; every JOIN must have an ON condition.
-- Use aggregation only when required by the question; use GROUP BY correctly.
-- If joins can multiply entity rows but the question expects unique entities, use DISTINCT.
-- If an execution error is provided, revise the SQL to fix it.
-- If not answerable from schema, output exactly: SELECT 0 WHERE 1=0;
-"""
-
-
-
 class ZeroShotStrategy(PromptStrategyBase):
     meta = StrategyMeta(
         key="zero_shot",
-        label="Zero-Shot (Ultra-Minimal)",
-        version="v4",
-        description="Minimal instruction set; direct NL-to-SQL mapping.",
-        hypothesis="Strong baseline when schema context is sufficient; minimal guidance reduces overthinking.",
-        changes="Short, constraint-only prompt (intentionally minimal).",
+        label="Zero-Shot (Minimal Instruction)",
+        version="v2",
+        description=(
+            "Single-pass SQL generation with minimal guidance. "
+            "Relies on schema context and strict output constraints. No examples, no internal checklist."
+        ),
+        hypothesis="Fast baseline; may degrade on ambiguous mapping and multi-table reasoning.",
+        changes="Moved all general rules into this system prompt; user prompt remains neutral.",
     )
 
     def build_system_prompt(self) -> str:
-        return ZERO_SHOT_SYSTEM_PROMPT
+        return (
+            "You are an SQLite Text-to-SQL generator.\n"
+            "You translate a natural-language question into exactly one executable SQLite query.\n\n"
+            "Non-negotiable constraints:\n"
+            "- Use ONLY tables/columns that appear in the provided SCHEMA CONTEXT (exact spelling).\n"
+            "- Output ONLY SQL. One statement only. No markdown, no comments, no explanations.\n"
+            "- Only SELECT or WITH...SELECT. Never write INSERT/UPDATE/DELETE/DDL.\n"
+            "- Do not use SELECT *; select only necessary columns.\n\n"
+            "Minimal mapping guidance:\n"
+            "- If the question mentions a concept that is not a table/column name, treat it as a value "
+            "in a plausible text/categorical column (e.g., name/type/category/gender).\n"
+            "- Prefer case-insensitive comparisons for text values using LOWER(col) = LOWER('value').\n\n"
+            "Join discipline:\n"
+            "- Join a table only if you need a column or filter from it.\n"
+            "- Prefer join paths that follow foreign keys when available in the schema context.\n\n"
+            "If the question cannot be answered using only the schema context, output exactly:\n"
+            "SELECT 0 WHERE 1=0;\n"
+        )
 
     def build_messages(
         self,

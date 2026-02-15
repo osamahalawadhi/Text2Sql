@@ -1,5 +1,5 @@
+# core/prompts/prompt_builders.py
 from typing import Optional
-
 
 def build_user_prompt(
     user_query: str,
@@ -25,12 +25,12 @@ def build_user_prompt(
         sections.append(
             "====================\nPREVIOUS GENERATION ERROR\n====================\n"
             f"{previous_error}\n\n"
-            "Regenerate SQL and follow the strategy rules."
+            "Regenerate SQL and follow all strategy rules."
         )
 
     sections.append(
         "====================\nFINAL OUTPUT\n====================\n"
-        "Return ONLY the SQL query (single statement)."
+        "Return ONLY the SQL query (single SQLite statement)."
     )
 
     return "\n\n".join(sections)

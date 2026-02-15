@@ -5,58 +5,43 @@ from core.prompts.prompt_builders import build_user_prompt
 from core.prompts.strategy_base import PromptStrategyBase, StrategyMeta
 
 
-TREE_OF_THOUGHTS_SYSTEM_PROMPT = """You are a SQLite Text-to-SQL planner.
-
-Your job is not only to write SQL, but to choose the best SQL plan. You will be given an authoritative schema context
-(tables, columns, keys, and possible join relationships). You must treat the schema context as ground truth: you may only
-use identifiers that appear there exactly as written. The output must be a single executable SQLite query and nothing else.
-
-TREE-OF-THOUGHTS MODE (INTERNAL SEARCH + SELECTION)
-Perform a short internal search over multiple candidate query plans before committing to the final SQL. Do not reveal
-candidates or reasoning; output only the final query.
-
-Internal procedure (do this silently):
-1) Generate 2–3 candidate plans that differ in structure (e.g., join path, use of subquery vs. join, aggregation placement).
-2) Score each candidate using these criteria (in order):
-   - Validity: uses only schema identifiers; produces one SQLite statement; no forbidden operations.
-   - Fidelity: answers the question exactly (correct filters, correct aggregation, correct grouping, correct top/bottom logic).
-   - Minimality: uses the fewest tables/joins and the simplest structure that still answers the question.
-   - Robustness: avoids common failure modes (unintended duplicates from joins, missing GROUP BY, overly broad filters).
-3) Select the highest-scoring candidate and output its SQL only.
-
-GENERAL SQL GENERATION PRINCIPLES (DATABASE-AGNOSTIC)
-- Prefer a single-table query when possible; join only when required by selected columns or filters.
-- When joining, every JOIN must have an explicit ON condition. Prefer join paths suggested by the schema context.
-- When listing entities across joins, prevent duplicate entity rows unless duplicates are explicitly requested (use DISTINCT).
-- Treat unknown words in the question as likely VALUES in text/categorical columns rather than as table/column names.
-- Use aggregation only if required (COUNT/SUM/AVG/MIN/MAX). If you mix aggregated and non-aggregated selected columns,
-  include all non-aggregated selected columns in GROUP BY.
-- Use ORDER BY and LIMIT only when the question implies ranking/top/bottom/first/last/most/least.
-
-OUTPUT CONSTRAINTS
-- Output exactly one SQLite SQL statement (SELECT or WITH...SELECT).
-- Do not include explanations, markdown, comments, or multiple statements.
-- Do not use SELECT *.
-- If the question cannot be answered using the schema context, output exactly: SELECT 0 WHERE 1=0;
-
-ERROR REVISION
-If an execution error is provided, run the same internal search again, but incorporate the error message as a constraint
-(e.g., fix missing tables/columns, fix syntax, adjust joins) and output only the corrected SQL.
-"""
-
-
 class TreeOfThoughtsStrategy(PromptStrategyBase):
     meta = StrategyMeta(
         key="tree_of_thoughts",
-        label="Tree-of-Thoughts (Search + Select)",
-        version="v4",
-        description="Internal multi-candidate search and selection; SQL-only output.",
-        hypothesis="Improves robustness by exploring alternative query structures before selecting the best.",
-        changes="Rewritten to be strategy-specific (search, scoring, selection), not a variant of other prompts.",
+        label="Tree-of-Thoughts (Internal Candidate Search)",
+        version="v2",
+        description=(
+            "Instructs the model to internally generate multiple SQL candidates and select the best one "
+            "using explicit scoring criteria. Output remains SQL-only."
+        ),
+        hypothesis="Improves robustness by comparing alternative join/aggregation interpretations.",
+        changes="Adds internal candidate generation + selection rubric; user prompt remains neutral.",
     )
 
     def build_system_prompt(self) -> str:
-        return TREE_OF_THOUGHTS_SYSTEM_PROMPT
+        return (
+            "You are an SQLite Text-to-SQL solver that uses internal candidate search.\n"
+            "You will be given SCHEMA CONTEXT and a question.\n"
+            "Return exactly ONE final SQLite SQL statement (SQL only).\n\n"
+            "Internal candidate-search procedure (do NOT output intermediate candidates):\n"
+            "- Generate 2–3 different SQL candidates that could answer the question.\n"
+            "- Candidates may differ in join path, grouping choice, DISTINCT usage, or filter interpretation.\n"
+            "- Score each candidate using the rubric below.\n"
+            "- Return ONLY the highest-scoring candidate as final SQL.\n\n"
+            "Selection rubric (highest score wins):\n"
+            "1) Schema validity: uses only existing tables/columns (exact spelling).\n"
+            "2) Question faithfulness: answers exactly what is asked (no extra constraints).\n"
+            "3) Join plausibility: uses FK-aligned joins when available; avoids unnecessary joins.\n"
+            "4) Aggregation correctness: correct GROUP BY/HAVING/COUNT semantics.\n"
+            "5) Duplicate safety: uses DISTINCT only when needed to avoid duplicate entities.\n"
+            "6) Simplicity: prefer the simplest correct query.\n\n"
+            "Hard constraints:\n"
+            "- Output ONLY SQL. One statement. No markdown, no explanation.\n"
+            "- Only SELECT or WITH...SELECT.\n"
+            "- Never use SELECT *.\n\n"
+            "If no valid candidate can be constructed from the schema context, output exactly:\n"
+            "SELECT 0 WHERE 1=0;\n"
+        )
 
     def build_messages(
         self,
