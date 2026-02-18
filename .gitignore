@@ -7,9 +7,6 @@ __pycache__/
 .venv/
 venv/
 
-# outputs
-results/
-spider_eval_logs.json
 
 # OS
 .DS_Store

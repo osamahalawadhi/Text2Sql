@@ -7,7 +7,7 @@ cfg = EvalConfig(
     spider_root_dir="data/spider",
     log_dir="results/eval",
     repair_rounds=2,
-    max_examples=50,  # ALL examples for the allowed DBs
+    max_examples=340,  # ALL examples for the allowed DBs
     shuffle=False,
     allowed_db_ids=["car_1", "flight_2", "pets_1", "world_1"],
 )
