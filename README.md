@@ -96,6 +96,4 @@ License
 
 Spider dataset/repository licensing is defined in the official Spider repository: https://github.com/taoyds/spider
 
-Add your project’s license information here (e.g., MIT/Apache-2.0/proprietary), depending on how you distribute this repository.
 
-::contentReference[oaicite:0]{index=0}
