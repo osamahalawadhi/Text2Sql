@@ -84,7 +84,7 @@ GitHub: https://github.com/taoyds/spider
 
 Citation
 
-If you use Spider in academic work, cite the Spider paper:
+
 
 @inproceedings{Yu&al.18c,
   title     = {Spider: A Large-Scale Human-Labeled Dataset for Complex and Cross-Domain Semantic Parsing and Text-to-SQL Task},
